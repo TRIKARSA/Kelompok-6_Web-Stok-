@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    name: Unit dan feature test
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: toko_stok_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+    env:
+      DB_HOST: 127.0.0.1
+      DB_USERNAME: root
+      DB_PASSWORD: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_mysql, gd, fileinfo
+          tools: composer:v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: composer install --no-interaction --prefer-dist
+      - run: npm ci && npm run build
+      - run: cp .env.example .env && php artisan key:generate
+      - name: Jalankan test (termasuk backup, restore, rollback)
+        run: php artisan test
+
+  backup-restore-rollback:
+    name: Uji backup, restore, rollback
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: toko_stok_ci
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+    env:
+      DB_HOST: 127.0.0.1
+      DB_DATABASE: toko_stok_ci
+      DB_USERNAME: root
+      DB_PASSWORD: ''
+      CACHE_STORE: array
+      SESSION_DRIVER: array
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_mysql, gd, fileinfo
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist
+      - run: cp .env.example .env && php artisan key:generate
+
+      - name: Migrasi dan isi data awal
+        run: php artisan migrate --force --seed
+
+      - name: Backup
+        run: |
+          php artisan db:backup --path="$RUNNER_TEMP/backup.sql"
+          test -s "$RUNNER_TEMP/backup.sql"
+          mysql -h127.0.0.1 -uroot -N -e "SELECT COUNT(*) FROM toko_stok_ci.produk" > "$RUNNER_TEMP/produk_awal.txt"
+          mysql -h127.0.0.1 -uroot -N -e "SELECT COUNT(*) FROM toko_stok_ci.users"  > "$RUNNER_TEMP/users_awal.txt"
+          test "$(cat "$RUNNER_TEMP/produk_awal.txt")" -gt 0
+
+      - name: Restore (data dirusak lalu dipulihkan)
+        run: |
+          mysql -h127.0.0.1 -uroot -e "SET FOREIGN_KEY_CHECKS=0; TRUNCATE toko_stok_ci.produk; TRUNCATE toko_stok_ci.users;"
+          test "$(mysql -h127.0.0.1 -uroot -N -e 'SELECT COUNT(*) FROM toko_stok_ci.produk')" -eq 0
+          php artisan db:restore "$RUNNER_TEMP/backup.sql" --force
+          test "$(mysql -h127.0.0.1 -uroot -N -e 'SELECT COUNT(*) FROM toko_stok_ci.produk')" = "$(cat "$RUNNER_TEMP/produk_awal.txt")"
+          test "$(mysql -h127.0.0.1 -uroot -N -e 'SELECT COUNT(*) FROM toko_stok_ci.users')"  = "$(cat "$RUNNER_TEMP/users_awal.txt")"
+
+      - name: Rollback aman lalu migrasi ulang
+        run: |
+          php artisan db:rollback --step=1 --force
+          test "$(mysql -h127.0.0.1 -uroot -N -e "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='toko_stok_ci' AND table_name='users' AND column_name='two_factor_secret'")" -eq 0
+          php artisan migrate --force
+          test "$(mysql -h127.0.0.1 -uroot -N -e "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='toko_stok_ci' AND table_name='users' AND column_name='two_factor_secret'")" -eq 1
+
+      - name: Rollback seluruh migrasi dan migrasi ulang
+        run: |
+          php artisan migrate:rollback --force
+          php artisan migrate --force
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backup-sql
+          path: ${{ runner.temp }}/backup.sql
+          if-no-files-found: ignore

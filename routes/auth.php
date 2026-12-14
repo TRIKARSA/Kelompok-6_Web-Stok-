@@ -11,6 +11,7 @@ use App\Http\Controllers\Auth\VerifyEmailController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Auth\RegisteredUserController;
 use App\Http\Controllers\Auth\PelangganSessionController;
+use App\Http\Controllers\Auth\TwoFactorChallengeController;
 
 Route::middleware('guest')->group(function () {
 
@@ -31,6 +32,12 @@ Route::middleware('guest')->group(function () {
     Route::post('pelanggan/register', [RegisteredUserController::class, 'store'])
         ->name('pelanggan.register.store')
         ->middleware('throttle:6,1');
+
+    Route::get('two-factor-challenge', [TwoFactorChallengeController::class, 'create'])
+        ->name('two-factor.login');
+
+    Route::post('two-factor-challenge', [TwoFactorChallengeController::class, 'store'])
+        ->middleware('throttle:10,1');
 
     Route::get('forgot-password', [PasswordResetLinkController::class, 'create'])
         ->name('password.request');

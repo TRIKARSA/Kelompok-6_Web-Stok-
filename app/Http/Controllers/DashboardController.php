@@ -5,7 +5,9 @@ namespace App\Http\Controllers;
 use App\Models\Penjualan;
 use App\Models\Produk;
 use Carbon\Carbon;
+use App\Support\TokoCache;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\View\View;
 
 class DashboardController extends Controller
@@ -64,11 +66,23 @@ class DashboardController extends Controller
             $produkQuery->where('stok', 0);
         }
 
-        // Pagination.
-        $produk = $produkQuery
-            ->orderBy('nama_produk')
-            ->paginate($perPage)
-            ->withQueryString();
+        // Pagination. Hasilnya di-cache singkat (TTL 'katalog'); cache dikosongkan
+        // otomatis saat produk berubah. Yang disimpan hanya array biasa.
+        $halaman = max(1, (int) $request->query('page', 1));
+
+        $data = TokoCache::ingat('katalog', json_encode([$search, $filter, $perPage, $halaman]), function () use ($produkQuery, $perPage, $halaman) {
+            $p = $produkQuery->orderBy('nama_produk')->paginate($perPage, ['*'], 'page', $halaman);
+
+            return ['baris' => collect($p->items())->map->getAttributes()->all(), 'total' => $p->total()];
+        });
+
+        $produk = (new LengthAwarePaginator(
+            Produk::hydrate($data['baris']),
+            $data['total'],
+            $perPage,
+            $halaman,
+            ['path' => $request->url(), 'pageName' => 'page']
+        ))->withQueryString();
 
         // Mengirim seluruh variabel ke dashboard pelanggan.
         return view('auth.pelanggan.dashboard', [
@@ -95,37 +109,49 @@ class DashboardController extends Controller
         $awal = $tanggal->copy()->startOfDay();
         $akhir = $tanggal->copy()->endOfDay();
 
-        // Jumlah transaksi dihitung per kode_transaksi (satu pembelian, banyak barang = 1 transaksi).
-        // Penjualan lama tanpa kode dihitung satu per baris.
-        // Keuntungan hanya dihitung di DB dan dikirim ke view untuk pemilik.
-        $kolom = 'COUNT(DISTINCT kode_transaksi) + COALESCE(SUM(CASE WHEN kode_transaksi IS NULL THEN 1 ELSE 0 END), 0) as transaksi, '
-            .'COALESCE(SUM(total_harga), 0) as total';
-        if ($pemilik) {
-            $kolom .= ', COALESCE(SUM(keuntungan), 0) as untung';
-        }
-
-        // Hanya penjualan yang sudah lunas. Pesanan QR yang menunggu atau gagal tidak dihitung.
-        $rekap = Penjualan::query()
-            ->selectRaw($kolom)
-            ->where('status_pembayaran', 'lunas')
-            ->whereBetween('tanggal_penjualan', [$awal, $akhir])
-            ->first();
-
-        // Pesanan QR yang belum dibayar pada tanggal ini, untuk pemberitahuan.
-        $menunggu = Penjualan::query()
-            ->where('status_pembayaran', 'menunggu')
-            ->whereBetween('tanggal_penjualan', [$awal, $akhir])
-            ->distinct()
-            ->count('kode_transaksi');
-
         $ambang = (int) config('toko.stok_menipis', 5);
 
-        $menipis = Produk::query()
-            ->select(['id', 'nama_produk', 'stok'])
-            ->where('stok', '<=', $ambang)
-            ->orderBy('stok')
-            ->orderBy('nama_produk')
-            ->get();
+        // Rekap di-cache singkat (TTL 'dasbor', dibedakan per tanggal dan peran).
+        // Cache dikosongkan otomatis saat penjualan atau produk berubah.
+        $data = TokoCache::ingat('dasbor', json_encode([$tanggal->toDateString(), $pemilik, $ambang]), function () use ($pemilik, $awal, $akhir, $ambang) {
+            // Jumlah transaksi dihitung per kode_transaksi (satu pembelian, banyak barang = 1 transaksi).
+            // Penjualan lama tanpa kode dihitung satu per baris.
+            // Keuntungan hanya dihitung di DB dan dikirim ke view untuk pemilik.
+            $kolom = 'COUNT(DISTINCT kode_transaksi) + COALESCE(SUM(CASE WHEN kode_transaksi IS NULL THEN 1 ELSE 0 END), 0) as transaksi, '
+                .'COALESCE(SUM(total_harga), 0) as total';
+            if ($pemilik) {
+                $kolom .= ', COALESCE(SUM(keuntungan), 0) as untung';
+            }
+    
+            // Hanya penjualan yang sudah lunas. Pesanan QR yang menunggu atau gagal tidak dihitung.
+            $rekap = Penjualan::query()
+                ->selectRaw($kolom)
+                ->where('status_pembayaran', 'lunas')
+                ->whereBetween('tanggal_penjualan', [$awal, $akhir])
+                ->first();
+    
+            // Pesanan QR yang belum dibayar pada tanggal ini, untuk pemberitahuan.
+            $menunggu = Penjualan::query()
+                ->where('status_pembayaran', 'menunggu')
+                ->whereBetween('tanggal_penjualan', [$awal, $akhir])
+                ->distinct()
+                ->count('kode_transaksi');
+    
+            $menipis = Produk::query()
+                ->select(['id', 'nama_produk', 'stok'])
+                ->where('stok', '<=', $ambang)
+                ->orderBy('stok')
+                ->orderBy('nama_produk')
+                ->get();
+
+            return [
+                'transaksi' => (int) $rekap->transaksi,
+                'total' => (int) $rekap->total,
+                'untung' => $pemilik ? (int) $rekap->untung : null,
+                'menunggu' => (int) $menunggu,
+                'menipis' => $menipis->map(fn ($p) => ['id' => $p->id, 'nama_produk' => $p->nama_produk, 'stok' => (int) $p->stok])->all(),
+            ];
+        });
 
         return view('dashboard', [
             'tanggal' => $tanggal,
@@ -133,12 +159,12 @@ class DashboardController extends Controller
             'kemarin' => $hariIni->copy()->subDay(),
             'ambang' => $ambang,
             'adalahHariIni' => $tanggal->isSameDay($hariIni),
-            'transaksi' => (int) $rekap->transaksi,
-            'total' => (int) $rekap->total,
-            'untung' => $pemilik ? (int) $rekap->untung : null,
-            'menunggu' => $menunggu,
+            'transaksi' => $data['transaksi'],
+            'total' => $data['total'],
+            'untung' => $data['untung'],
+            'menunggu' => $data['menunggu'],
             'pemilik' => $pemilik,
-            'menipis' => $menipis,
+            'menipis' => Produk::hydrate($data['menipis']),
         ]);
     }
 }

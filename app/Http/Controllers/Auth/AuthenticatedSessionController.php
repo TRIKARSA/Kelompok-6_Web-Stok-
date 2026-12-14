@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Models\User;
+use App\Services\TwoFactorService;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
 use Illuminate\Http\RedirectResponse;
@@ -38,6 +39,12 @@ class AuthenticatedSessionController extends Controller
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'email' => 'Akun pelanggan harus menggunakan halaman login pelanggan.',
             ]);
+        }
+
+        if ($request->user()->hasTwoFactorEnabled()) {
+            app(TwoFactorService::class)->beginChallenge($request->user(), $request->boolean('remember'));
+
+            return redirect()->route('two-factor.login');
         }
 
         $request->session()->regenerate();

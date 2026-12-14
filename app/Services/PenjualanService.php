@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\TokoCache;
 use App\Models\Penjualan;
 use App\Models\Produk;
 use App\Models\User;
@@ -269,6 +270,9 @@ class PenjualanService
             ->where('kode_transaksi', $kode)
             ->where('status_pembayaran', 'menunggu')
             ->update(['status_pembayaran' => 'gagal']);
+
+        // Update massal tidak memicu event model, jadi cache dikosongkan manual.
+        TokoCache::bump();
     }
 
     /**

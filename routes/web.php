@@ -5,6 +5,7 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\PenjualanController;
 use App\Http\Controllers\ProdukController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\TwoFactorSettingsController;
 use App\Services\MidtransPembeliService;
 use App\Http\Controllers\Pembeli\CheckoutController;
 use App\Http\Controllers\Pembeli\RiwayatPesananController;
@@ -120,6 +121,12 @@ Route::middleware('auth')->group(function () {
 
     Route::delete('/profile', [ProfileController::class, 'destroy'])
         ->name('profile.destroy');
+
+    // Autentikasi dua faktor (TOTP).
+    Route::post('/profile/two-factor', [TwoFactorSettingsController::class, 'store'])->name('two-factor.store');
+    Route::post('/profile/two-factor/confirm', [TwoFactorSettingsController::class, 'confirm'])->name('two-factor.confirm');
+    Route::post('/profile/two-factor/recovery-codes', [TwoFactorSettingsController::class, 'regenerate'])->name('two-factor.recovery');
+    Route::delete('/profile/two-factor', [TwoFactorSettingsController::class, 'destroy'])->name('two-factor.destroy');
 });
 
 require __DIR__.'/auth.php';
